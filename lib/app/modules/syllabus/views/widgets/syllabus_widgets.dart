@@ -67,9 +67,8 @@ class CoverageBox extends StatelessWidget {
 /// A list tile of a syllabus.
 class SyllabusTile extends StatelessWidget {
   final Syllabus syllabus;
-  final bool assignedToMe;
   final VoidCallback onTap;
-  const SyllabusTile({super.key, required this.syllabus, required this.assignedToMe, required this.onTap});
+  const SyllabusTile({super.key, required this.syllabus, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -85,8 +84,9 @@ class SyllabusTile extends StatelessWidget {
           const SizedBox(width: EmSpacing.s8),
           Wrap(spacing: EmSpacing.s4, runSpacing: EmSpacing.s4, children: [
             if (s.isBehind) const AppTag('BEHIND SCHEDULE', style: EmTone.error),
-            if (s.trackStatus == 'completed' || s.progress.isComplete) const AppTag('COMPLETED', style: EmTone.success),
+            if (s.isCompleted) const AppTag('COMPLETED', style: EmTone.success),
             if (s.status == 'draft') const AppTag('DRAFT', style: EmTone.neutral),
+            if (s.status == 'archived') const AppTag('ARCHIVED', style: EmTone.neutral),
           ]),
         ]),
         const SizedBox(height: EmSpacing.s4),
@@ -95,10 +95,9 @@ class SyllabusTile extends StatelessWidget {
         ProgressBlock(progress: s.progress, barKey: ValueKey('syl_bar_${s.id}')),
         const SizedBox(height: EmSpacing.s8),
         Row(children: [
-          ExcludeSemantics(child: Icon(assignedToMe ? Icons.person_outline_rounded : Icons.groups_outlined, size: 16, color: EmColors.textSecondary)),
+          ExcludeSemantics(child: Icon(s.published ? Icons.visibility_outlined : Icons.visibility_off_outlined, size: 16, color: s.published ? EmColors.success : EmColors.textSecondary)),
           const SizedBox(width: EmSpacing.s4),
-          Text(assignedToMe ? 'Assigned to you' : 'Your class', style: quiet.copyWith(fontWeight: FontWeight.w600)),
-          if (!assignedToMe && s.teacherName.isNotEmpty) Flexible(child: Text(' · ${s.teacherName}', style: quiet)),
+          Flexible(child: Text(s.published ? 'Published to parents' : 'Not published', key: ValueKey('syl_pub_${s.id}'), style: quiet.copyWith(fontWeight: FontWeight.w600))),
         ]),
       ]),
     );

@@ -1,4 +1,5 @@
 import '../json_helpers.dart';
+import 'package:eldermin_teacher_app/core/utils/grade_label.dart';
 
 /// One group of a split lesson (`periods[].splitGroups[]`).
 /// Backend: teaching/schemas/timetable.schema.ts:57-66 (verified).
@@ -109,7 +110,7 @@ class TimetableDoc {
         periods: asJsonMapList(j['periods']).map(TimetablePeriod.fromJson).toList(),
       );
 
-  String get classLabel => [gradeLevel, sectionName].where((e) => e.isNotEmpty).join(' - ');
+  String get classLabel => [withGradePrefix(gradeLevel), sectionName].where((e) => e.isNotEmpty).join(' - ');
 }
 
 // ── GET /staff-portal/timetable (NEW on feat/staff-portal) ─────────────
@@ -178,7 +179,7 @@ class TimetableSlot {
     );
   }
 
-  String get classLabel => [gradeLevel, sectionName].where((e) => e.isNotEmpty).join(' - ');
+  String get classLabel => [withGradePrefix(gradeLevel), sectionName].where((e) => e.isNotEmpty).join(' - ');
 }
 
 /// `days[]` (staff-teaching.service.ts:217-222). The day `weekCycle` is ALWAYS

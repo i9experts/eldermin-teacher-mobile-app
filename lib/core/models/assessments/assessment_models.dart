@@ -1,4 +1,5 @@
 import '../json_helpers.dart';
+import 'package:eldermin_teacher_app/core/utils/grade_label.dart';
 
 /// Assessment, marks, report-card and quiz models, WHITELISTED from the real payloads (paths relative to eldermin-backend/src/assessments/,
 /// branch feat/staff-portal): schemas/assessment.schema.ts (ASC), schemas/quiz-attempt.schema.ts (QA), assessment.controller.ts (AC),
@@ -143,7 +144,7 @@ class Assessment {
     return null;
   }
 
-  String get classLabel => section.isEmpty ? grade : '$grade - $section';
+  String get classLabel => section.isEmpty ? withGradePrefix(grade) : '${withGradePrefix(grade)} - $section';
   bool get isResultPublished => resultPublished || status == AssessmentStatus.published;
 }
 
@@ -425,5 +426,5 @@ class QuizAttempt {
   bool get isGraded => status == 'graded';
   List<QuizAnswer> get manualAnswers => answers.where((a) => a.needsManualGrading).toList();
   int get pendingCount => manualAnswers.where((a) => a.marksAwarded == null).length;
-  String get classLabel => section.isEmpty ? grade : '$grade - $section';
+  String get classLabel => section.isEmpty ? withGradePrefix(grade) : '${withGradePrefix(grade)} - $section';
 }

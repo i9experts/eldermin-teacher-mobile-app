@@ -1,5 +1,6 @@
 import '../home/teaching.dart' show PtmMeeting;
 import '../json_helpers.dart';
+import 'package:eldermin_teacher_app/core/utils/grade_label.dart';
 
 /// Backend source cited as PTM = eldermin-backend `src/modules/teaching/` (branch feat/staff-portal, 265fcfa):
 /// `ptm.controller.ts` (PC), `ptm.service.ts` (PS), `schemas/ptm-meeting.schema.ts` (PSC).
@@ -121,7 +122,7 @@ class ParentMeeting {
         requestedBy: readText(j['requestedBy']),
       );
 
-  String get classLabel => [gradeLevel, sectionName].where((e) => e.isNotEmpty).join(' - ');
+  String get classLabel => [withGradePrefix(gradeLevel), sectionName].where((e) => e.isNotEmpty).join(' - ');
   String get timeRange => [startTime, endTime].where((e) => e.isNotEmpty).join(' - ');
 
   /// The picked day (UTC components of the stored instant: the web and this app both write `YYYY-MM-DD`, stored as UTC midnight).

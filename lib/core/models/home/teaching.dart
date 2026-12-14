@@ -1,4 +1,5 @@
 import '../json_helpers.dart';
+import 'package:eldermin_teacher_app/core/utils/grade_label.dart';
 
 /// `GET /teaching/assignments` item (assignment.schema.ts:7-33, verified).
 class HomeworkAssignment {
@@ -37,7 +38,7 @@ class HomeworkAssignment {
         submissionsCount: readInt(j['submissionsCount']) ?? 0,
       );
 
-  String get classLabel => [gradeLevel, sectionName].where((e) => e.isNotEmpty).join(' - ');
+  String get classLabel => [withGradePrefix(gradeLevel), sectionName].where((e) => e.isNotEmpty).join(' - ');
 }
 
 /// `GET /teaching/assignments/:id/submissions` -> `submissions[]` (S/SUB, verified).
@@ -95,7 +96,7 @@ class LessonPlan {
     );
   }
 
-  String get classLabel => [gradeLevel, sectionName].where((e) => e.isNotEmpty).join(' - ');
+  String get classLabel => [withGradePrefix(gradeLevel), sectionName].where((e) => e.isNotEmpty).join(' - ');
 }
 
 /// PTM meeting (ptm-meeting.schema.ts, verified).
@@ -138,7 +139,7 @@ class PtmMeeting {
         status: readText(j['status']),
       );
 
-  String get classLabel => [gradeLevel, sectionName].where((e) => e.isNotEmpty).join(' - ');
+  String get classLabel => [withGradePrefix(gradeLevel), sectionName].where((e) => e.isNotEmpty).join(' - ');
   String get timeRange => [startTime, endTime].where((e) => e.isNotEmpty).join(' - ');
 }
 
@@ -202,7 +203,7 @@ class Substitution {
         notes: readText(j['notes']),
       );
 
-  String get classLabel => [gradeLevel, sectionName].where((e) => e.isNotEmpty).join(' - ');
+  String get classLabel => [withGradePrefix(gradeLevel), sectionName].where((e) => e.isNotEmpty).join(' - ');
 
   Substitution copyWithStatus(String newStatus) => Substitution(
         id: id,

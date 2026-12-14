@@ -1,4 +1,5 @@
 import '../json_helpers.dart';
+import 'package:eldermin_teacher_app/core/utils/grade_label.dart';
 
 /// WHITELISTED roster row of `GET /students` (students.service.ts:515-623,
 /// fields of student.schema.ts:79-241).
@@ -68,7 +69,7 @@ class StudentSummary {
     return s.isEmpty ? '?' : s;
   }
 
-  String get classLabel => [grade, section].where((e) => e.isNotEmpty).join(' - ');
+  String get classLabel => [withGradePrefix(grade), section].where((e) => e.isNotEmpty).join(' - ');
 
   bool get isActive => status == 'active';
 

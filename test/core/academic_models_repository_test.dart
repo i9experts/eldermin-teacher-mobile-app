@@ -24,6 +24,12 @@ class _Client extends BaseClient {
     calls.add((method: method, path: path, q: q, body: body, fields: fields));
     final ro = RequestOptions(path: url);
     final r = handler(method, path, q, body);
+    if (r is (int, String)) {
+      throw DioException(
+          requestOptions: ro,
+          type: DioExceptionType.badResponse,
+          response: Response(requestOptions: ro, statusCode: r.$1, data: {'statusCode': r.$1, 'message': r.$2}));
+    }
     if (r is int) {
       throw DioException(
           requestOptions: ro,
@@ -42,6 +48,9 @@ class _Client extends BaseClient {
   @override
   Future<Response> patch(String url, {dynamic data, Map<String, dynamic>? queryParameters, bool requiresAuth = true}) async =>
       _respond('PATCH', url, queryParameters, data);
+  @override
+  Future<Response> delete(String url, {dynamic data, Map<String, dynamic>? queryParameters, bool requiresAuth = true}) async =>
+      _respond('DELETE', url, queryParameters, data);
   @override
   Future<Response> multipart(String url,
       {required Map<String, List<MultipartFile>> files,
@@ -295,9 +304,36 @@ void main() {
 
     test('hidden coordinator fields are not read', () {
       final src = File('lib/core/models/academic/syllabus_models.dart').readAsStringSync();
-      for (final k in ['publishedToStudents', 'assessmentBreakdown', 'tenantId', 'approvedBy', 'createdBy']) {
+      for (final k in ['assessmentBreakdown', 'tenantId', 'approvedBy', 'createdBy']) {
         expect(src.contains("j['$k']"), isFalse, reason: k);
       }
+      expect(src.contains("j['publishedToStudents']"), isTrue); // read on purpose: the published-to-parents state
+    });
+
+    test('published state, covered date / by and notes, lesson dates are parsed', () {
+      final s = Syllabus.fromJson({
+        '_id': 'a', 'publishedToStudents': true, 'publishedAt': '2026-10-05T09:00:00.000Z', 'publishedBy': 'Tess',
+        'units': [
+          {
+            'unitNo': 1,
+            'topics': [
+              {
+                'topicNo': 1, 'isCovered': true, 'coveredDate': '2026-10-03T09:00:00.000Z', 'coveredBy': 'Tess', 'notes': 'n', 'actualLessonsUsed': 2,
+                'lessons': [{'lessonNo': 1, 'title': 'L', 'type': 'video', 'url': 'https://e.test', 'releaseDate': '2026-10-10T00:00:00.000Z', 'dueDate': '2026-10-12T00:00:00.000Z', 'order': 0}],
+                'subTopics': <Object>[],
+              },
+            ],
+          },
+        ],
+      });
+      expect(s.published, isTrue);
+      expect(s.publishedBy, 'Tess');
+      final t = s.topicAt(1, 1)!;
+      expect((t.coveredBy, t.notes, t.actualLessonsUsed), ('Tess', 'n', 2));
+      expect(t.coveredDate, isNotNull);
+      expect(t.lessons.single.releaseDate, isNotNull);
+      expect(t.lessons.single.dueDate, isNotNull);
+      expect(Syllabus.fromJson({'_id': 'b'}).published, isFalse); // absent = not published
     });
   });
 
@@ -318,6 +354,89 @@ void main() {
       expect(c.calls.single.path, '/syllabus');
       expect(c.calls.single.q, {'teacherId': staff});
       expect(l, hasLength(4)); // teacherId=staff: maths, science, term 3, draft art
+    });
+
+    test('list() with no query is the plain `GET /syllabus` the server scopes to the teacher', () async {
+      final c = _Client((m, p, q, b) => fx('syllabi'));
+      await SyllabusRepository(c).list();
+      expect(c.calls.single.path, '/syllabus');
+      expect(c.calls.single.q, isEmpty);
+    });
+
+    test('publish / unpublish: PATCH :id/publish { published }, the answer carries the new state', () async {
+      final c = _Client((m, p, q, b) => {...Map<String, dynamic>.from((fx('syllabus_marked') as Map)), 'publishedToStudents': (b as Map)['published'], 'publishedAt': '2026-10-05T09:00:00.000Z'});
+      final repo = SyllabusRepository(c);
+      final on = await repo.setPublished('s1', true);
+      expect(c.calls.last.method, 'PATCH');
+      expect(c.calls.last.path, '/syllabus/s1/publish');
+      expect(c.calls.last.body, {'published': true});
+      expect(on.published, isTrue);
+      expect(on.publishedAt, isNotNull);
+      final off = await repo.setPublished('s1', false);
+      expect(c.calls.last.body, {'published': false});
+      expect(off.published, isFalse);
+    });
+
+    test('publish errors keep the server text (403 ownership, 400 validation) and the status', () async {
+      for (final (code, msg) in [(403, 'You can only modify your own syllabus'), (400, 'Could not save: Syllabus validation failed')]) {
+        final c = _Client((m, p, q, b) => (code, msg));
+        await expectLater(
+          SyllabusRepository(c).setPublished('s1', true),
+          throwsA(isA<ApiException>().having((e) => e.statusCode, 'code', code).having((e) => e.message, 'message', msg)),
+        );
+      }
+    });
+
+    test('behind-schedule: PATCH :id/behind-schedule { behind }', () async {
+      final c = _Client((m, p, q, b) => {...Map<String, dynamic>.from((fx('syllabus_marked') as Map)), 'trackStatus': (b as Map)['behind'] == true ? 'behind' : 'on_track'});
+      final repo = SyllabusRepository(c);
+      expect((await repo.setBehind('s1', true)).isBehind, isTrue);
+      expect(c.calls.last.path, '/syllabus/s1/behind-schedule');
+      expect(c.calls.last.body, {'behind': true});
+      expect((await repo.setBehind('s1', false)).isBehind, isFalse);
+    });
+
+    test('lessons: POST / PATCH / DELETE :id/lessons carry exactly the DTO fields (delete: ids in the body)', () async {
+      final c = _Client((m, p, q, b) => fx('syllabus_marked'));
+      final repo = SyllabusRepository(c);
+      final due = DateTime(2026, 12, 20);
+      await repo.addLesson('s1', unitNo: 1, topicNo: 2, draft: LessonDraft(title: ' Song ', type: 'video', url: ' https://e.test/v ', description: '', dueDate: due));
+      expect(c.calls.last.method, 'POST');
+      expect(c.calls.last.path, '/syllabus/s1/lessons');
+      expect(c.calls.last.body, {'unitNo': 1, 'topicNo': 2, 'title': 'Song', 'type': 'video', 'url': 'https://e.test/v', 'dueDate': '2026-12-20'});
+      await repo.updateLesson('s1', unitNo: 1, topicNo: 2, lessonNo: 4, draft: const LessonDraft(title: 'Song 2', type: 'link', url: 'https://e.test/w', description: 'About'));
+      expect(c.calls.last.method, 'PATCH');
+      expect(c.calls.last.path, '/syllabus/s1/lessons');
+      expect(c.calls.last.body, {'unitNo': 1, 'topicNo': 2, 'lessonNo': 4, 'title': 'Song 2', 'type': 'link', 'url': 'https://e.test/w', 'description': 'About', 'dueDate': null, 'releaseDate': null});
+      await repo.deleteLesson('s1', unitNo: 1, topicNo: 2, lessonNo: 4);
+      expect(c.calls.last.method, 'DELETE');
+      expect(c.calls.last.path, '/syllabus/s1/lessons');
+      expect(c.calls.last.body, {'unitNo': 1, 'topicNo': 2, 'lessonNo': 4});
+    });
+
+    test('a lesson without a link is refused by the server with a readable 400', () async {
+      final c = _Client((m, p, q, b) => (400, 'A lesson needs a link (video, document, or reading).'));
+      await expectLater(
+        SyllabusRepository(c).addLesson('s1', unitNo: 1, topicNo: 1, draft: const LessonDraft(title: 'x', type: 'video')),
+        throwsA(isA<ApiException>().having((e) => e.message, 'm', contains('needs a link'))),
+      );
+    });
+
+    test('mark-topic carries notes (trimmed) and actualLessonsUsed only when given', () async {
+      final c = _Client((m, p, q, b) => fx('syllabus_marked'));
+      final repo = SyllabusRepository(c);
+      await repo.markTopic('s1', unitNo: 2, topicNo: 2, covered: true, coveredBy: 'T', notes: '  Revise  ', actualLessonsUsed: 3);
+      expect(c.calls.last.body, {'unitNo': 2, 'topicNo': 2, 'isCovered': true, 'coveredBy': 'T', 'notes': 'Revise', 'actualLessonsUsed': 3});
+      await repo.markTopic('s1', unitNo: 2, topicNo: 2, covered: true, notes: '   ');
+      expect(c.calls.last.body, {'unitNo': 2, 'topicNo': 2, 'isCovered': true});
+    });
+
+    test('a 400 from a save that failed validation (945e0e2) shows its readable message', () async {
+      final c = _Client((m, p, q, b) => (400, 'Could not save: Syllabus validation failed: units.0.topics.0.lessons.0.type: required'));
+      await expectLater(
+        SyllabusRepository(c).markSubTopic('s1', unitNo: 1, topicNo: 1, subTopicNo: 1, covered: true),
+        throwsA(isA<ApiException>().having((e) => e.statusCode, 'c', 400).having((e) => e.message, 'm', startsWith('Could not save:'))),
+      );
     });
 
     test('markSubTopic / markTopic bodies match MarkSubTopicDto / MarkTopicDto and coveredBy is optional', () async {

@@ -103,46 +103,119 @@ class FakeSourcePicker implements LessonPlanSourcePicker {
 List<Syllabus> allSyllabi() => (fx6('syllabi_all') as List).map((e) => Syllabus.fromJson(Map<String, dynamic>.from(e as Map))).toList();
 
 class FakeSyllabusRepository extends SyllabusRepository {
-  /// What `list(query)` answers (default: the stub's whole campus filtered like the server does for teacherId / gradeLevel).
+  /// What `list(query)` answers. Default: what the CURRENT server answers a plain teacher: only the syllabi whose teacherId is MY Staff or
+  /// TeacherProfile id (syllabus.service.ts findAll), narrowed by any query field.
   Future<List<Syllabus>> Function(Map<String, String> q)? onList;
   Future<Syllabus> Function(String id)? onOne;
   Future<Syllabus> Function(String id, int u, int t, int? s, bool covered)? onMark;
   Future<List<PlannerEntry>> Function(List<String> ids)? onPlanner;
 
+  /// Set to make the write answer an error (publish / behind / lessons); cleared by the test.
+  Object? writeError;
+
+  /// When set, the next write waits for it (a slow server).
+  Future<void>? writeGate;
+
   final queries = <Map<String, String>>[];
-  final marks = <({String id, int u, int t, int? s, bool covered, String? by})>[];
+  final marks = <({String id, int u, int t, int? s, bool covered, String? by, String? notes, int? lessons})>[];
   final plannerCalls = <List<String>>[];
+  final publishCalls = <({String id, bool published})>[];
+  final behindCalls = <({String id, bool behind})>[];
+  final lessonCalls = <String>[]; // add | update | delete
+  final lessonDrafts = <LessonDraft>[];
 
   @override
-  Future<List<Syllabus>> list(Map<String, String> query) {
+  Future<List<Syllabus>> list([Map<String, String> query = const {}]) {
     queries.add(query);
     if (onList != null) return onList!(query);
     return Future.value([
       for (final s in allSyllabi())
-        if ((query['teacherId'] == null || s.teacherId == query['teacherId']) && (query['gradeLevel'] == null || s.gradeLevel == query['gradeLevel'])) s,
+        if ((s.teacherId == myStaff6 || s.teacherId == myProfile6) && (query['gradeLevel'] == null || s.gradeLevel == query['gradeLevel'])) store[s.id] ?? s,
     ]);
   }
 
   @override
   Future<Syllabus> one(String id) => onOne != null ? onOne!(id) : Future.error(ApiException('Syllabus not found', statusCode: 404));
 
-  /// Applies the mark to the stored copy and answers it (a faithful server for the happy path).
+  /// Applies the write to the stored copy and answers it (a faithful server for the happy path).
   final store = <String, Syllabus>{};
 
   Syllabus _stored(String id) => store[id] ?? allSyllabi().firstWhere((s) => s.id == id);
 
   @override
-  Future<Syllabus> markTopic(String id, {required int unitNo, required int topicNo, required bool covered, String? coveredBy}) async {
-    marks.add((id: id, u: unitNo, t: topicNo, s: null, covered: covered, by: coveredBy));
+  Future<Syllabus> markTopic(String id, {required int unitNo, required int topicNo, required bool covered, String? coveredBy, String? notes, int? actualLessonsUsed}) async {
+    marks.add((id: id, u: unitNo, t: topicNo, s: null, covered: covered, by: coveredBy, notes: notes, lessons: actualLessonsUsed));
     if (onMark != null) return onMark!(id, unitNo, topicNo, null, covered);
     return store[id] = _stored(id).withTopicCovered(unitNo, topicNo, covered);
   }
 
   @override
   Future<Syllabus> markSubTopic(String id, {required int unitNo, required int topicNo, required int subTopicNo, required bool covered, String? coveredBy}) async {
-    marks.add((id: id, u: unitNo, t: topicNo, s: subTopicNo, covered: covered, by: coveredBy));
+    marks.add((id: id, u: unitNo, t: topicNo, s: subTopicNo, covered: covered, by: coveredBy, notes: null, lessons: null));
     if (onMark != null) return onMark!(id, unitNo, topicNo, subTopicNo, covered);
     return store[id] = _stored(id).withSubTopicCovered(unitNo, topicNo, subTopicNo, covered);
+  }
+
+  Future<Syllabus> _write(Syllabus Function() apply) async {
+    if (writeGate != null) await writeGate;
+    final e = writeError;
+    if (e != null) throw e;
+    return store[_lastId] = apply();
+  }
+
+  String _lastId = '';
+
+  @override
+  Future<Syllabus> setPublished(String id, bool published) {
+    publishCalls.add((id: id, published: published));
+    _lastId = id;
+    return _write(() => _stored(id).copyWith(published: published));
+  }
+
+  @override
+  Future<Syllabus> setBehind(String id, bool behind) {
+    behindCalls.add((id: id, behind: behind));
+    _lastId = id;
+    return _write(() => _stored(id).copyWith(trackStatus: behind ? 'behind' : 'on_track'));
+  }
+
+  @override
+  Future<Syllabus> addLesson(String id, {required int unitNo, required int topicNo, required LessonDraft draft}) {
+    lessonCalls.add('add');
+    lessonDrafts.add(draft);
+    _lastId = id;
+    return _write(() {
+      final s = _stored(id);
+      final lessons = [...s.topicAt(unitNo, topicNo)!.lessons];
+      final no = lessons.fold<int>(0, (m, l) => l.no > m ? l.no : m) + 1;
+      lessons.add(SyllabusLesson(no: no, title: draft.title, type: draft.type, url: draft.url, description: draft.description, dueDate: draft.dueDate, releaseDate: draft.releaseDate));
+      return s.withTopicLessons(unitNo, topicNo, lessons);
+    });
+  }
+
+  @override
+  Future<Syllabus> updateLesson(String id, {required int unitNo, required int topicNo, required int lessonNo, required LessonDraft draft}) {
+    lessonCalls.add('update');
+    lessonDrafts.add(draft);
+    _lastId = id;
+    return _write(() {
+      final s = _stored(id);
+      final lessons = [
+        for (final l in s.topicAt(unitNo, topicNo)!.lessons)
+          l.no == lessonNo ? SyllabusLesson(no: l.no, title: draft.title, type: draft.type, url: draft.url.isEmpty ? l.url : draft.url, fileUrl: l.fileUrl, description: draft.description, dueDate: draft.dueDate, releaseDate: draft.releaseDate) : l,
+      ];
+      return s.withTopicLessons(unitNo, topicNo, lessons);
+    });
+  }
+
+  @override
+  Future<Syllabus> deleteLesson(String id, {required int unitNo, required int topicNo, required int lessonNo}) {
+    lessonCalls.add('delete');
+    _lastId = id;
+    return _write(() {
+      final s = _stored(id);
+      return s.withTopicLessons(unitNo, topicNo, [for (final l in s.topicAt(unitNo, topicNo)!.lessons) if (l.no != lessonNo) l]);
+    });
   }
 
   @override

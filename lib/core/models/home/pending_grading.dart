@@ -1,4 +1,5 @@
 import '../json_helpers.dart';
+import 'package:eldermin_teacher_app/core/utils/grade_label.dart';
 
 /// One assignment with ungraded work. Backend:
 /// eldermin-backend/src/staff-portal/staff-teaching.service.ts pendingGrading()
@@ -42,7 +43,7 @@ class PendingGradingItem {
         oldestSubmittedAt: readDate(j['oldestSubmittedAt']),
       );
 
-  String get classLabel => [gradeLevel, sectionName].where((e) => e.isNotEmpty).join(' - ');
+  String get classLabel => [withGradePrefix(gradeLevel), sectionName].where((e) => e.isNotEmpty).join(' - ');
 }
 
 /// `{ total, items[], generatedAt }` (staff-teaching.service.ts:102-116).

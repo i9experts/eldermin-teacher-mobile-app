@@ -10,7 +10,8 @@ import '../controllers/syllabus_controller.dart';
 import 'widgets/syllabus_widgets.dart';
 import '../../../../core/design/design.dart';
 
-/// My syllabi (`/syllabus`): coverage progress per subject and class, a behind-schedule tag, and the weekly planner entry.
+/// My syllabi (`/syllabus`): coverage progress per subject and class, behind-schedule and published-to-parents state on each card, filters
+/// (All / Behind / Completed / Not published) and the weekly planner entry.
 class SyllabusScreen extends GetView<SyllabusController> {
   const SyllabusScreen({super.key});
 
@@ -36,7 +37,7 @@ class SyllabusScreen extends GetView<SyllabusController> {
       emptyTitle: 'No syllabus for your classes yet',
       emptySubtitle: 'Your school adds a syllabus per subject and class. Once one is assigned to you or to a class you teach, it appears here.',
       header: [
-        EmCaptionLine(state.hasData ? '$all ${all == 1 ? 'syllabus' : 'syllabi'} · mine' : 'Coverage tracking'),
+        EmCaptionLine(state.hasData ? '$all ${all == 1 ? 'syllabus' : 'syllabi'}' : 'Coverage tracking'),
         if (c.canView && state.status != SectionStatus.forbidden)
           Padding(
             padding: const EdgeInsets.only(bottom: EmSpacing.row),
@@ -56,9 +57,14 @@ class SyllabusScreen extends GetView<SyllabusController> {
       ],
       builder: (_) {
         if (visible.isEmpty) {
-          return [Padding(padding: const EdgeInsets.only(top: EmSpacing.s24), child: AppEmptyView(key: const Key('syl_filter_empty'), icon: Icons.filter_alt_off_outlined, title: 'No ${filter.label.toLowerCase()} syllabus'))];
+          return [Padding(padding: const EdgeInsets.only(top: EmSpacing.s24), child: AppEmptyView(key: const Key('syl_filter_empty'), icon: Icons.filter_alt_off_outlined, title: switch (filter) {
+            SyllabusFilter.behind => 'No syllabus is behind schedule',
+            SyllabusFilter.completed => 'No syllabus is completed yet',
+            SyllabusFilter.notPublished => 'Every syllabus is published',
+            SyllabusFilter.all => 'No syllabus',
+          }))];
         }
-        return [for (final s in visible) SyllabusTile(syllabus: s, assignedToMe: c.assignedToMe(s), onTap: () => Get.toNamed(Routes.syllabusDetailOf(s.id)))];
+        return [for (final s in visible) SyllabusTile(syllabus: s, onTap: () => Get.toNamed(Routes.syllabusDetailOf(s.id)))];
       },
     );
   }

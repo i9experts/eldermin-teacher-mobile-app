@@ -97,6 +97,9 @@ class ApiConstants {
   static const String syllabusWeeklyPlanner = '$apiPrefix/syllabus/weekly-planner'; // ?teacherId=<staffId>
   static String syllabusMarkTopic(String id) => '$apiPrefix/syllabus/$id/mark-topic';
   static String syllabusMarkSubTopic(String id) => '$apiPrefix/syllabus/$id/mark-sub-topic';
+  static String syllabusPublish(String id) => '$apiPrefix/syllabus/$id/publish';
+  static String syllabusBehindSchedule(String id) => '$apiPrefix/syllabus/$id/behind-schedule';
+  static String syllabusLessons(String id) => '$apiPrefix/syllabus/$id/lessons'; // POST / PATCH / DELETE
 
   // ── Assessments & marks ──────────────────────────────────────
   static const String assessments = '$apiPrefix/assessments';

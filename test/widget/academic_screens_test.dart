@@ -494,12 +494,12 @@ void main() {
   }
 
   group('Syllabus list', () {
-    testWidgets('tiles with overall progress, behind tag, assigned vs your class; colleague\'s other subject absent; planner entry', (t) async {
+    testWidgets('tiles with overall progress, behind tag and published state; only what the server returned for me; planner entry', (t) async {
       final c = await sylList(t);
       await open(t, const SyllabusScreen());
       await c.load();
       await settle(t);
-      expect(find.text('Mathematics'), findsNWidgets(3)); // 5-A, whole grade 5, grade 7 (legacy profile id)
+      expect(find.text('Mathematics'), findsNWidgets(2)); // 5-A and grade 7 (legacy profile id); the colleague's whole-grade scheme is not mine
       expect(find.text('Science'), findsNWidgets(2)); // term 1 (behind) and term 3
       expect(find.text('Art'), findsOneWidget);
       expect(find.text('DRAFT'), findsOneWidget);
@@ -507,13 +507,37 @@ void main() {
       expect(find.text('BEHIND SCHEDULE'), findsOneWidget);
       expect(find.text('3 of 9 covered'), findsOneWidget);
       expect(find.text('33%'), findsOneWidget);
-      expect(find.text('Your class'), findsOneWidget);
-      expect(find.text('Assigned to you'), findsWidgets);
+      expect(find.text('Not published'), findsNWidgets(5)); // one state line per card (the filter chip carries a count)
+      expect(find.text('Published to parents'), findsNothing);
       expect(find.byKey(const Key('syl_planner_card')), findsOneWidget);
       await t.tap(find.byKey(const Key('chip_behind')));
       await settle(t);
       expect(find.text('Science'), findsOneWidget);
       expect(find.text('Mathematics'), findsNothing);
+    });
+
+    testWidgets('published state on the card and the Not published filter', (t) async {
+      final c = await sylList(t);
+      await open(t, const SyllabusScreen());
+      await c.load();
+      final maths = c.items.firstWhere((s) => s.subjectName == 'Mathematics' && s.sectionName == 'A').id;
+      await c.setPublished(maths, true);
+      await settle(t);
+      expect(find.text('Published to parents'), findsOneWidget);
+      expect(find.byKey(ValueKey('syl_pub_$maths')), findsOneWidget);
+      expect(find.text('Not published  4'), findsOneWidget);
+      await t.tap(find.byKey(const Key('chip_notPublished')));
+      await settle(t);
+      expect(find.text('Published to parents'), findsNothing);
+      expect(find.byKey(ValueKey('syl_$maths')), findsNothing);
+      expect(find.text('Science'), findsNWidgets(2));
+      // everything published: the filter says so instead of showing an empty page
+      for (final s in c.items.where((s) => !s.published)) {
+        await c.setPublished(s.id, true);
+      }
+      await settle(t);
+      expect(find.byKey(const Key('syl_filter_empty')), findsOneWidget);
+      expect(find.text('Every syllabus is published'), findsOneWidget);
     });
 
     testWidgets('loading, empty, error + retry, 403, and no admin controls', (t) async {
@@ -596,6 +620,16 @@ void main() {
       await settle(t);
       expect(marked, 0);
       expect(find.text('3 of 9 covered'), findsOneWidget);
+      // and none of the write actions is on screen: no publish / unpublish, behind toggle, add / edit / delete lesson, note
+      for (final k in ['syl_publish', 'syl_unpublish', 'syl_behind_toggle']) {
+        expect(find.byKey(Key(k)), findsNothing, reason: k);
+      }
+      expect(find.byKey(const ValueKey('lesson_add_1_1')), findsNothing);
+      expect(find.byKey(const ValueKey('lesson_edit_1_1_1')), findsNothing);
+      expect(find.byKey(const ValueKey('lesson_delete_1_1_1')), findsNothing);
+      expect(find.text('Fractions explained (video)'), findsOneWidget); // lessons are still readable
+      expect(find.text('You can view this syllabus but not change it.'), findsOneWidget);
+      expect(find.byKey(const Key('syl_unpublished_tag')), findsOneWidget); // the state itself is visible
     });
 
     testWidgets('ticking a sub-topic is optimistic: the tick and the totals change BEFORE the server answers', (t) async {
@@ -632,23 +666,11 @@ void main() {
       expect(find.byKey(const ValueKey('tick_topic_2_2')), findsOneWidget);
       await t.tap(find.byKey(const ValueKey('tick_topic_2_2')));
       await settle(t);
-      expect(sy.marks.single, (id: id, u: 2, t: 2, s: null, covered: true, by: 'Tess Teacher'));
+      expect(sy.marks.single, (id: id, u: 2, t: 2, s: null, covered: true, by: 'Tess Teacher', notes: null, lessons: null)); // a plain tap sends no note
       expect(find.text('4 of 9 covered'), findsOneWidget);
     });
 
-    testWidgets('lessons are listed read-only (type icon + title), with no add / delete controls', (t) async {
-      await boot(t);
-      await t.tap(find.text('1. Adding fractions'));
-      await settle(t);
-      expect(find.text('LESSONS (READ ONLY)'), findsOneWidget);
-      expect(find.text('Fractions explained (video)'), findsOneWidget);
-      expect(find.text('Practice sheet'), findsOneWidget);
-      for (final w in ['Add lesson', 'Delete', 'Publish', 'Approve']) {
-        expect(find.text(w), findsNothing);
-      }
-    });
-
-    testWidgets('behind-schedule notice, and not-mine syllabus is refused', (t) async {
+    testWidgets('behind-schedule notice', (t) async {
       final c = await sylList(t);
       await c.load();
       final science = c.items.firstWhere((s) => s.subjectName == 'Science' && s.gradeLevel == 'Grade 6').id;
@@ -666,6 +688,322 @@ void main() {
       await open(t, const SyllabusDetailScreen());
       await settle(t);
       expect(find.byKey(const Key('syl_no_units')), findsOneWidget);
+    });
+  });
+
+  group('Syllabus detail: publish, notes, behind-schedule, lessons', () {
+    Future<(SyllabusController, String)> boot(WidgetTester t, {List<String>? permissions, Size size = const Size(430, 4000), String subject = 'Mathematics', String section = 'A'}) async {
+      // the view itself must have this size: bottom sheets are capped at 90% of MediaQuery.size (setSurfaceSize alone leaves it 800x600)
+      t.view.physicalSize = probeSize(size);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final c = await sylList(t, permissions: permissions);
+      await c.load();
+      final id = c.items.firstWhere((s) => s.subjectName == subject && s.sectionName == section).id;
+      Get.put(SyllabusDetailController(id: id, list: c, repository: sy));
+      await open(t, const SyllabusDetailScreen(), size: size);
+      await Get.find<SyllabusDetailController>().load();
+      await settle(t);
+      return (c, id);
+    }
+
+    Future<void> tapKey(WidgetTester t, Key k) async {
+      // a long page builds its rows lazily: scroll until the target exists, then centre it (not the default edge alignment, which can
+      // leave the target under the pinned app bar)
+      if (find.byKey(k).evaluate().isEmpty) await t.dragUntilVisible(find.byKey(k), find.byType(Scrollable).first, const Offset(0, -200));
+      await Scrollable.ensureVisible(t.element(find.byKey(k)), alignment: 0.5);
+      await t.pump();
+      await t.tap(find.byKey(k));
+      await settle(t);
+    }
+
+    testWidgets('Publish: tag + action, confirm sheet with the class named, the server copy replaces ours, Unpublish confirm text', (t) async {
+      final (c, id) = await boot(t);
+      expect(find.byKey(const Key('syl_unpublished_tag')), findsOneWidget);
+      expect(find.text('NOT PUBLISHED'), findsOneWidget);
+      expect(find.byKey(const Key('syl_unpublish')), findsNothing);
+      await tapKey(t, const Key('syl_publish'));
+      expect(find.text('Publish to parents?'), findsOneWidget);
+      expect(find.text("Parents of Grade 5 - A will be able to see this syllabus and its coverage. They'll get a notification the first time it's published."), findsOneWidget);
+      await t.tap(find.byKey(const Key('syl_confirm_cancel'))); // cancel: nothing is sent
+      await settle(t);
+      expect(sy.publishCalls, isEmpty);
+      expect(c.byId(id)!.published, isFalse);
+      await tapKey(t, const Key('syl_publish'));
+      await t.tap(find.byKey(const Key('syl_confirm_ok')));
+      await settle(t);
+      expect(sy.publishCalls.single, (id: id, published: true));
+      expect(c.byId(id)!.published, isTrue);
+      expect(find.text('PUBLISHED TO PARENTS'), findsOneWidget);
+      expect(find.byKey(const Key('syl_publish')), findsNothing);
+      await drain(t);
+      await tapKey(t, const Key('syl_unpublish'));
+      expect(find.text('Unpublish this syllabus?'), findsOneWidget);
+      expect(find.text('Parents will no longer see this syllabus.'), findsOneWidget);
+      await t.tap(find.byKey(const Key('syl_confirm_ok')));
+      await settle(t);
+      expect(sy.publishCalls.last, (id: id, published: false));
+      expect(find.text('NOT PUBLISHED'), findsOneWidget);
+      await drain(t);
+    });
+
+    testWidgets('Publish refused by the server (403 / 400) shows the server message and changes nothing', (t) async {
+      final (c, id) = await boot(t);
+      sy.writeError = ApiException('You can only modify your own syllabus', statusCode: 403);
+      await tapKey(t, const Key('syl_publish'));
+      await t.tap(find.byKey(const Key('syl_confirm_ok')));
+      await settle(t);
+      expect(find.textContaining('You can only modify your own syllabus'), findsOneWidget);
+      expect(c.byId(id)!.published, isFalse);
+      expect(find.text('NOT PUBLISHED'), findsOneWidget);
+      expect(find.byKey(const Key('syl_publish')), findsOneWidget); // can try again
+      sy.writeError = ApiException('Could not save: Syllabus validation failed', statusCode: 400);
+      await tapKey(t, const Key('syl_publish'));
+      await t.tap(find.byKey(const Key('syl_confirm_ok')));
+      await settle(t);
+      expect(find.textContaining('Could not save: Syllabus validation failed'), findsOneWidget);
+    });
+
+    testWidgets('Publish shows progress and refuses a second request while one is in flight', (t) async {
+      final (c, id) = await boot(t);
+      final gate = Completer<void>();
+      sy.writeGate = gate.future;
+      await tapKey(t, const Key('syl_publish'));
+      await t.tap(find.byKey(const Key('syl_confirm_ok')));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+      expect(c.isBusy('publish:$id'), isTrue);
+      expect(find.byType(CircularProgressIndicator), findsWidgets); // the button shows progress
+      final second = await c.setPublished(id, true);
+      expect(second.ok, isFalse);
+      expect(sy.publishCalls, hasLength(1));
+      gate.complete();
+      await settle(t);
+      expect(c.isBusy('publish:$id'), isFalse);
+      expect(c.byId(id)!.published, isTrue);
+      await drain(t);
+    });
+
+    testWidgets('coverage: covered date and who covered it on topics and sub-topics, with notes', (t) async {
+      final c = await sylList(t);
+      sy.onList = (q) async => [
+            Syllabus.fromJson({
+              '_id': 'c1', 'subjectName': 'Mathematics', 'gradeLevel': 'Grade 5', 'sectionName': 'A', 'status': 'active', 'teacherId': myStaff6,
+              'units': [
+                {
+                  'unitNo': 1, 'unitName': 'U',
+                  'topics': [
+                    {'topicNo': 1, 'topicName': 'Plain', 'isCovered': true, 'coveredDate': '2026-10-03T09:00:00.000Z', 'coveredBy': 'Tess Teacher', 'notes': 'Used the number line', 'actualLessonsUsed': 2},
+                    {
+                      'topicNo': 2, 'topicName': 'Split', 'isCovered': false,
+                      'subTopics': [
+                        {'subTopicNo': 1, 'subTopicName': 'Part A', 'isCovered': true, 'coveredDate': '2026-10-04T09:00:00.000Z', 'coveredBy': 'Tess Teacher', 'notes': 'Quiz next week'},
+                        {'subTopicNo': 2, 'subTopicName': 'Part B', 'isCovered': false},
+                      ],
+                    },
+                  ],
+                },
+              ],
+            }),
+          ];
+      await c.load();
+      Get.put(SyllabusDetailController(id: 'c1', list: c, repository: sy));
+      await open(t, const SyllabusDetailScreen());
+      await settle(t);
+      expect(find.byKey(const ValueKey('topic_covered_1_1')), findsOneWidget);
+      expect(find.textContaining('by Tess Teacher'), findsOneWidget);
+      expect(find.text('Note: Used the number line\nLessons used: 2'), findsOneWidget);
+      expect(find.byKey(const ValueKey('topic_covered_1_2')), findsNothing); // not covered, nothing to show
+      await t.tap(find.text('2. Split'));
+      await settle(t);
+      expect(find.byKey(const ValueKey('sub_covered_1_2_1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('sub_covered_1_2_2')), findsNothing);
+      expect(find.text('Note: Quiz next week'), findsOneWidget);
+    });
+
+    testWidgets('a plain tap marks at once (no sheet); "Add note" afterwards saves notes + lessons used; Skip sends nothing more', (t) async {
+      final (_, id) = await boot(t);
+      await tapKey(t, const ValueKey('tick_topic_2_2'));
+      expect(sy.marks.single.notes, isNull);
+      expect(find.byKey(const Key('syl_note_text')), findsNothing); // no sheet by itself
+      await t.tap(find.descendant(of: find.byType(SnackBar), matching: find.text('Add note')));
+      await settle(t);
+      expect(find.byKey(const Key('syl_note_text')), findsOneWidget);
+      // empty save is refused inside the sheet
+      await t.tap(find.byKey(const Key('syl_note_save')));
+      await settle(t);
+      expect(find.byKey(const Key('syl_note_error')), findsOneWidget);
+      await t.enterText(find.byKey(const Key('syl_note_lessons')), 'abc');
+      await t.tap(find.byKey(const Key('syl_note_save')));
+      await settle(t);
+      expect(find.text('Enter a whole number of lessons, for example 3.'), findsOneWidget);
+      await t.enterText(find.byKey(const Key('syl_note_text')), '  Revise on Monday  ');
+      await t.enterText(find.byKey(const Key('syl_note_lessons')), '3');
+      await t.tap(find.byKey(const Key('syl_note_save')));
+      await settle(t);
+      expect(sy.marks, hasLength(2));
+      expect(sy.marks.last, (id: id, u: 2, t: 2, s: null, covered: true, by: 'Tess Teacher', notes: 'Revise on Monday', lessons: 3));
+      await drain(t);
+      // skip: no request
+      await tapKey(t, const ValueKey('topic_note_btn_2_2'));
+      expect(find.byKey(const Key('syl_note_text')), findsOneWidget);
+      await t.tap(find.byKey(const Key('syl_note_skip')));
+      await settle(t);
+      expect(sy.marks, hasLength(2));
+    });
+
+    testWidgets('a failed note save keeps the tick and shows the server reason', (t) async {
+      final (c, id) = await boot(t);
+      await tapKey(t, const ValueKey('tick_topic_2_2'));
+      sy.onMark = (i, u, tp, s, cov) async => throw ApiException('Could not save: notes is too long', statusCode: 400);
+      await tapKey(t, const ValueKey('topic_note_btn_2_2'));
+      await t.enterText(find.byKey(const Key('syl_note_text')), 'x');
+      await t.tap(find.byKey(const Key('syl_note_save')));
+      await settle(t);
+      expect(find.textContaining('Could not save: notes is too long'), findsOneWidget);
+      expect(c.byId(id)!.topicAt(2, 2)!.isCovered, isTrue);
+    });
+
+    testWidgets('behind-schedule toggle: mark, then clear (server recomputes the status)', (t) async {
+      final (c, id) = await boot(t);
+      expect(find.byKey(const Key('syl_behind')), findsNothing);
+      await tapKey(t, const Key('syl_behind_toggle'));
+      expect(sy.behindCalls.single, (id: id, behind: true));
+      expect(c.byId(id)!.isBehind, isTrue);
+      expect(find.byKey(const Key('syl_behind')), findsOneWidget);
+      expect(find.text('Clear behind schedule'), findsOneWidget);
+      await drain(t);
+      await tapKey(t, const Key('syl_behind_toggle'));
+      expect(sy.behindCalls.last, (id: id, behind: false));
+      expect(find.byKey(const Key('syl_behind')), findsNothing);
+      await drain(t);
+    });
+
+    testWidgets('lessons: add, edit and delete (with a confirm sheet); URL is validated', (t) async {
+      final (c, id) = await boot(t);
+      await t.tap(find.text('1. Adding fractions'));
+      await settle(t);
+      expect(find.text('LESSONS'), findsOneWidget);
+      expect(find.byKey(const ValueKey('lesson_edit_1_1_1')), findsOneWidget);
+      // add
+      await tapKey(t, const ValueKey('lesson_add_1_1'));
+      expect(find.text('Add a lesson'), findsOneWidget);
+      await t.tap(find.byKey(const Key('syl_lesson_save')));
+      await settle(t);
+      expect(find.text('Enter a title.'), findsOneWidget);
+      expect(find.text('Enter the link to the lesson.'), findsOneWidget);
+      await t.enterText(find.byKey(const Key('syl_lesson_title')), 'Fraction song');
+      await t.enterText(find.byKey(const Key('syl_lesson_url')), 'ftp://nope');
+      await t.tap(find.byKey(const Key('syl_lesson_save')));
+      await settle(t);
+      expect(find.text('Enter a web link starting with https://'), findsOneWidget);
+      await t.enterText(find.byKey(const Key('syl_lesson_url')), 'https://example.test/song');
+      await t.tap(find.byKey(const Key('syl_lesson_type_reading')));
+      await t.tap(find.byKey(const Key('syl_lesson_save')));
+      await settle(t);
+      expect(sy.lessonCalls, ['add']);
+      expect(sy.lessonDrafts.single.type, 'reading');
+      expect(sy.lessonDrafts.single.toCreateJson(), {'title': 'Fraction song', 'type': 'reading', 'url': 'https://example.test/song'});
+      expect(c.byId(id)!.topicAt(1, 1)!.lessons.map((l) => l.title), contains('Fraction song'));
+      expect(find.text('Fraction song'), findsOneWidget);
+      await drain(t);
+      // edit
+      await tapKey(t, const ValueKey('lesson_edit_1_1_1'));
+      expect(find.text('Edit lesson'), findsOneWidget);
+      await t.enterText(find.byKey(const Key('syl_lesson_title')), 'Fractions explained v2');
+      await t.tap(find.byKey(const Key('syl_lesson_save')));
+      await settle(t);
+      expect(sy.lessonCalls, ['add', 'update']);
+      expect(find.text('Fractions explained v2'), findsOneWidget);
+      await drain(t);
+      // delete: cancel, then confirm
+      await tapKey(t, const ValueKey('lesson_delete_1_1_1'));
+      expect(find.text('Delete this lesson?'), findsOneWidget);
+      await t.tap(find.byKey(const Key('syl_confirm_cancel')));
+      await settle(t);
+      expect(sy.lessonCalls, ['add', 'update']);
+      await tapKey(t, const ValueKey('lesson_delete_1_1_1'));
+      await t.tap(find.byKey(const Key('syl_confirm_ok')));
+      await settle(t);
+      expect(sy.lessonCalls, ['add', 'update', 'delete']);
+      expect(find.text('Fractions explained v2'), findsNothing);
+      await drain(t);
+    });
+
+    testWidgets('a lesson write refused by the server shows its message and the list is unchanged', (t) async {
+      final (c, id) = await boot(t);
+      await t.tap(find.text('1. Adding fractions'));
+      await settle(t);
+      sy.writeError = ApiException('You can only modify your own syllabus', statusCode: 403);
+      await tapKey(t, const ValueKey('lesson_delete_1_1_1'));
+      await t.tap(find.byKey(const Key('syl_confirm_ok')));
+      await settle(t);
+      expect(find.textContaining('You can only modify your own syllabus'), findsOneWidget);
+      expect(c.byId(id)!.topicAt(1, 1)!.lessons, hasLength(2));
+    });
+
+    for (final w in [320.0, 360.0]) {
+      testWidgets('layout at ${w.toInt()}dp x 1.3 text: detail with every write action, and each sheet, has no overflow and keeps its buttons on screen', (t) async {
+        ProbeEnv.set(w, 1.3, TextDirection.ltr);
+        await boot(t, size: Size(w, 700));
+        await t.tap(find.text('1. Adding fractions'));
+        await settle(t);
+        expectNoLayoutError(t);
+        for (final k in ['syl_publish', 'syl_behind_toggle']) {
+          await Scrollable.ensureVisible(t.element(find.byKey(Key(k))), alignment: 0.5);
+          await t.pump();
+          expectInsideScreen(t, find.byKey(Key(k)), w);
+        }
+        expectInsideScreen(t, find.byKey(const ValueKey('lesson_edit_1_1_1')), w);
+        expectInsideScreen(t, find.byKey(const ValueKey('lesson_delete_1_1_1')), w);
+        // publish confirm
+        await tapKey(t, const Key('syl_publish'));
+        expectNoLayoutError(t);
+        expectInsideScreen(t, find.byKey(const Key('syl_confirm_ok')), w);
+        expectInsideScreen(t, find.byKey(const Key('syl_confirm_cancel')), w);
+        await tapKey(t, const Key('syl_confirm_cancel'));
+        // lesson sheet (add) and (edit)
+        await tapKey(t, const ValueKey('lesson_add_1_1'));
+        expectNoLayoutError(t);
+        expectInsideScreen(t, find.byKey(const Key('syl_lesson_title')), w);
+        expectInsideScreen(t, find.byKey(const Key('syl_lesson_save')), w);
+        for (final ty in LessonDraft.types) {
+          expectInsideScreen(t, find.byKey(Key('syl_lesson_type_$ty')), w);
+        }
+        await tapKey(t, const Key('syl_lesson_cancel'));
+        await tapKey(t, const ValueKey('lesson_edit_1_1_1'));
+        expectNoLayoutError(t);
+        await tapKey(t, const Key('syl_lesson_cancel'));
+        // delete confirm (destructive)
+        await tapKey(t, const ValueKey('lesson_delete_1_1_1'));
+        expectNoLayoutError(t);
+        expectInsideScreen(t, find.byKey(const Key('syl_confirm_ok')), w);
+        await tapKey(t, const Key('syl_confirm_cancel'));
+        // note sheet
+        await tapKey(t, const ValueKey('tick_topic_2_2'));
+        await drain(t);
+        await tapKey(t, const ValueKey('topic_note_btn_2_2'));
+        expectNoLayoutError(t);
+        expectInsideScreen(t, find.byKey(const Key('syl_note_save')), w);
+        expectInsideScreen(t, find.byKey(const Key('syl_note_skip')), w);
+        await tapKey(t, const Key('syl_note_skip'));
+        expectNoLayoutError(t);
+      });
+    }
+
+    testWidgets('layout at 320dp x 1.3 text: the list card with published + behind + draft states and the 4 filters', (t) async {
+      ProbeEnv.set(320, 1.3, TextDirection.ltr);
+      final c = await sylList(t);
+      await open(t, const SyllabusScreen(), size: const Size(320, 4000));
+      await c.load();
+      final id = c.items.firstWhere((s) => s.subjectName == 'Science' && s.status == 'approved').id;
+      await c.setPublished(id, true);
+      await settle(t);
+      expectNoLayoutError(t);
+      for (final f in SyllabusFilter.values) {
+        expectInsideScreen(t, find.byKey(Key('chip_${f.name}')), 320);
+      }
+      expectInsideScreen(t, find.byKey(ValueKey('syl_pub_$id')), 320);
     });
   });
 
