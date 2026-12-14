@@ -21,8 +21,11 @@ void main() {
       expect(withGradePrefix('   '), '');
       expect(withGradePrefix(null), '');
     });
-    test('a word that merely starts with "grade" still gets the prefix', () {
-      expect(withGradePrefix('Gradient 3'), 'Grade Gradient 3');
+    test('Early Years and other worded classes are left alone', () {
+      for (final v in ['Nursery', 'Pre-Nursery', 'KG - A', 'KG-1', 'Playgroup', 'Prep', 'Gradient 3', 'Class 5', 'V', 'One']) {
+        expect(withGradePrefix(v), v);
+      }
+      expect(withGradePrefix('  Nursery - A '), 'Nursery - A');
     });
   });
 
@@ -34,10 +37,14 @@ void main() {
       expect(s('Grade 5', 'A').classLabel, 'Grade 5 - A');
       expect(s('5', '').classLabel, 'Grade 5');
       expect(s('5', 'A').title, 'Math · Grade 5 - A');
+      expect(s('Nursery', 'A').classLabel, 'Nursery - A');
+      expect(s('KG', 'B').classLabel, 'KG - B');
     });
     test('class picker labels', () {
       expect(const ClassRef(grade: '5', section: 'A').label, 'Grade 5 - A');
       expect(const ClassRef(grade: 'Grade 5', section: 'A').label, 'Grade 5 - A');
+      expect(const ClassRef(grade: 'Nursery', section: 'A').label, 'Nursery - A');
+      expect(const ClassRef(grade: 'Playgroup').label, 'Playgroup');
     });
   });
 }
