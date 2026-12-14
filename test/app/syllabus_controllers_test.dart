@@ -1,5 +1,6 @@
 // ignore_for_file: invalid_use_of_protected_member
 import 'dart:async';
+import 'package:eldermin_teacher_app/app/common/action_failure.dart';
 import 'package:eldermin_teacher_app/app/modules/home/models/section_state.dart';
 import 'package:eldermin_teacher_app/app/modules/syllabus/controllers/syllabus_controller.dart';
 import 'package:eldermin_teacher_app/app/modules/syllabus/controllers/syllabus_detail_controller.dart';
@@ -25,8 +26,8 @@ void main() {
   });
   tearDown(Get.reset);
 
-  Future<({SyllabusController list, dynamic h})> makeList({List<String>? permissions, List<Map<String, Object?>> assignments = const [cls5a, cls6b]}) async {
-    final h = await signedIn(permissions: permissions);
+  Future<({SyllabusController list, dynamic h})> makeList({List<String>? permissions, List<Map<String, Object?>> assignments = const [cls5a, cls6b], String role = 'teacher'}) async {
+    final h = await signedIn(permissions: permissions, role: role);
     h.api.assignments = assignments;
     await h.auth.refreshProfile(force: true);
     return (list: SyllabusController(repository: repo, auth: h.auth, permissions: h.perms), h: h);
@@ -34,81 +35,79 @@ void main() {
 
   String idOf(SyllabusController c, String subject, String grade) => c.items.firstWhere((s) => s.subjectName == subject && s.gradeLevel == grade).id;
 
-  group('SyllabusController: which syllabi are mine', () {
-    test('asks by teacherId (staff + profile) and once per grade of MY assignments', () async {
+  group('SyllabusController: which syllabi are mine (the server scopes a teacher)', () {
+    test('a teacher asks ONCE, with no filters: no teacherId / gradeLevel fan-out any more', () async {
       final c = (await makeList()).list;
       await c.load();
-      expect(repo.queries, [
-        {'teacherId': myStaff6},
-        {'teacherId': myProfile6},
-        {'gradeLevel': 'Grade 5'},
-        {'gradeLevel': 'Grade 6'},
-      ]);
+      expect(repo.queries, [<String, String>{}]);
     });
 
-    test('keeps assigned-to-me and my class + subject; drops a colleague\'s other subject and archived ones', () async {
+    test('a teacher sees EVERY syllabus the server returned (drafts, approved, archived, other sections), sorted', () async {
+      repo.onList = (q) async => [
+            ...allSyllabi().where((s) => s.teacherId == myStaff6 || s.teacherId == myProfile6),
+            Syllabus.fromJson({'_id': 'arch', 'subjectName': 'Urdu', 'gradeLevel': 'Grade 4', 'sectionName': 'D', 'status': 'archived', 'teacherId': myStaff6}),
+          ];
       final c = (await makeList()).list;
       await c.load();
-      final names = c.items.map((s) => '${s.subjectName} ${s.classLabel}').toList();
-      expect(names, containsAll(['Mathematics Grade 5 - A', 'Science Grade 6 - B', 'Mathematics Grade 5']));
-      expect(names, isNot(contains('English Grade 5 - A'))); // not my subject
-      final shared = c.items.firstWhere((s) => s.subjectName == 'Mathematics' && s.sectionName.isEmpty);
-      expect(c.assignedToMe(shared), isFalse); // whole-grade scheme of a colleague: "Your class"
-      expect(c.forMyClass(shared), isTrue);
-      final legacy = c.items.firstWhere((s) => s.gradeLevel == 'Grade 7');
-      expect(c.assignedToMe(legacy), isTrue); // keyed by my teacher-profile id
+      final names = c.items.map((s) => '${s.subjectName} ${s.classLabel} ${s.status}').toList();
+      expect(names, hasLength(6));
+      expect(names, containsAll(['Mathematics Grade 5 - A active', 'Science Grade 6 - B approved', 'Art Grade 6 - B draft', 'Mathematics Grade 7 - C active', 'Urdu Grade 4 - D archived']));
+      expect(c.items.first.gradeLevel, 'Grade 4'); // sorted by grade then subject
+      expect(c.items.any((s) => s.gradeLevel == 'Grade 7'), isTrue); // keyed by my teacher-profile id: still listed
     });
 
-    test('archived syllabi are never listed', () async {
-      repo.onList = (q) async => [Syllabus.fromJson({'_id': 'x', 'subjectName': 'Mathematics', 'gradeLevel': 'Grade 5', 'sectionName': 'A', 'status': 'archived', 'teacherId': myStaff6})];
-      final c = (await makeList()).list;
-      await c.load();
-      expect(c.state.value.status, SectionStatus.empty);
-    });
-
-    test('a failing class query does not hide the syllabi assigned to me', () async {
-      repo.onList = (q) async {
-        if (q.containsKey('gradeLevel')) throw ApiException('boom', statusCode: 500);
-        return q['teacherId'] == myStaff6 ? [allSyllabi().firstWhere((s) => s.teacherId == myStaff6)] : [];
-      };
-      final c = (await makeList()).list;
+    test('a teacher with NO assignments still lists what the server returns (no class filter)', () async {
+      final c = (await makeList(assignments: const [])).list;
       await c.load();
       expect(c.state.value.status, SectionStatus.data);
+      expect(c.items, hasLength(5));
     });
 
-    test('a failing teacherId query is an error with retry; 403 is forbidden; no permission asks nothing', () async {
+    test('a failing list is an error with retry; 403 keeps the server reason; no permission asks nothing', () async {
       repo.onList = (q) async => throw ApiException('boom', statusCode: 500);
       final c = (await makeList()).list;
       await c.load();
       expect(c.state.value.status, SectionStatus.error);
-      repo.onList = (q) async => throw ApiException('Forbidden resource', statusCode: 403);
+      repo.onList = (q) async => throw ApiException('No staff profile is linked to this account.', statusCode: 403);
       await c.load(force: true);
       expect(c.state.value.status, SectionStatus.forbidden);
+      expect(c.state.value.forbiddenDetail, 'No staff profile is linked to this account.');
+      repo.onList = (q) async => throw ApiException('Forbidden resource', statusCode: 403);
+      await c.load(force: true);
+      expect(c.state.value.forbiddenDetail, isNull); // Nest's stock text is never shown
+      final queriesBefore = repo.queries.length;
       Get.reset();
       Get.testMode = true;
       final r = await makeList(permissions: ['dashboard:view']);
       await r.list.load();
       expect(r.list.state.value.status, SectionStatus.forbidden);
-      expect(repo.queries.where((q) => q.isEmpty), isEmpty);
+      expect(repo.queries.length, queriesBefore);
     });
 
-    test('no assignment and no syllabus assigned: honest empty state; a teacher with no class asks only by id', () async {
+    test('nothing returned: honest empty state', () async {
       repo.onList = (q) async => [];
       final c = (await makeList(assignments: const [])).list;
       await c.load();
       expect(c.state.value.status, SectionStatus.empty);
-      expect(repo.queries.every((q) => q.containsKey('teacherId')), isTrue);
     });
 
-    test('filters: behind / completed with counts', () async {
+    test('filters: behind / completed / not published with counts', () async {
       final c = (await makeList()).list;
       await c.load();
+      expect(c.countFor(SyllabusFilter.all), 5);
       expect(c.countFor(SyllabusFilter.behind), 1);
       c.setFilter(SyllabusFilter.behind);
       expect(c.filtered.single.subjectName, 'Science');
       c.setFilter(SyllabusFilter.completed);
       expect(c.filtered, isEmpty);
       expect(c.state.value.status, SectionStatus.data);
+      expect(c.countFor(SyllabusFilter.notPublished), 5);
+      c.setFilter(SyllabusFilter.notPublished);
+      expect(c.filtered, hasLength(5));
+      final id = c.items.first.id;
+      await c.setPublished(id, true);
+      expect(c.countFor(SyllabusFilter.notPublished), 4);
+      expect(c.filtered.any((s) => s.id == id), isFalse);
     });
   });
 
@@ -158,8 +157,8 @@ void main() {
       final (c, id) = await ready();
       await c.markSubTopic(id, 1, 1, 3, true);
       await c.markTopic(id, 2, 2, true);
-      expect(repo.marks[0], (id: id, u: 1, t: 1, s: 3, covered: true, by: 'Tess Teacher'));
-      expect(repo.marks[1], (id: id, u: 2, t: 2, s: null, covered: true, by: 'Tess Teacher'));
+      expect(repo.marks[0], (id: id, u: 1, t: 1, s: 3, covered: true, by: 'Tess Teacher', notes: null, lessons: null));
+      expect(repo.marks[1], (id: id, u: 2, t: 2, s: null, covered: true, by: 'Tess Teacher', notes: null, lessons: null));
     });
 
     test('a topic that has sub-topics is never marked directly; marking the current value is a no-op', () async {
@@ -224,18 +223,209 @@ void main() {
     });
   });
 
-  group('SyllabusDetailController', () {
-    test('shows a syllabus from the list; a cold link to one that is not mine is refused and dropped', () async {
-      final h = await makeList();
-      final d = SyllabusDetailController(id: allSyllabi().firstWhere((s) => s.subjectName == 'English').id, list: h.list, repository: repo);
-      repo.onOne = (id) async => allSyllabi().firstWhere((s) => s.id == id);
-      await d.load();
-      expect(d.state.value.status, SectionStatus.error);
-      expect(d.state.value.message, contains("isn't one of yours"));
-      expect(h.list.byId(d.id), isNull);
+  group('Publish to parents', () {
+    Future<(SyllabusController, String)> ready({List<String>? permissions}) async {
+      final c = (await makeList(permissions: permissions)).list;
+      await c.load();
+      return (c, c.items.firstWhere((s) => s.subjectName == 'Mathematics' && s.sectionName == 'A').id);
+    }
+
+    test('publish: PATCH once, progress while it runs, the server\'s document replaces ours', () async {
+      final gate = Completer<void>();
+      repo.writeGate = gate.future;
+      final (c, id) = await ready();
+      expect(c.byId(id)!.published, isFalse);
+      final f = c.setPublished(id, true);
+      await Future<void>.delayed(Duration.zero);
+      expect(c.isBusy('publish:$id'), isTrue); // progress is shown
+      expect(c.byId(id)!.published, isFalse); // NOT optimistic
+      gate.complete();
+      final r = await f;
+      expect(r.ok, isTrue);
+      expect(repo.publishCalls.single, (id: id, published: true));
+      expect(c.byId(id)!.published, isTrue);
+      expect(c.isBusy('publish:$id'), isFalse);
     });
 
-    test('a cold link to one of mine that the class queries missed is fetched and added', () async {
+    test('unpublish then publish again are two requests; the second never blocks on the first', () async {
+      final (c, id) = await ready();
+      await c.setPublished(id, true);
+      expect((await c.setPublished(id, false)).ok, isTrue);
+      expect(c.byId(id)!.published, isFalse);
+      await c.setPublished(id, true);
+      expect(repo.publishCalls.map((e) => e.published), [true, false, true]);
+    });
+
+    test('403 "You can only modify your own syllabus": the server message is shown, nothing changes, busy is released', () async {
+      final (c, id) = await ready();
+      repo.writeError = ApiException('You can only modify your own syllabus', statusCode: 403);
+      final r = await c.setPublished(id, true);
+      expect(r.ok, isFalse);
+      expect(r.failure!.kind, ActionFailureKind.forbidden);
+      expect(r.failure!.message, "You can't publish this syllabus. You can only modify your own syllabus");
+      expect(c.byId(id)!.published, isFalse);
+      expect(c.isBusy('publish:$id'), isFalse);
+      // Nest's stock text is never echoed
+      repo.writeError = ApiException('Forbidden resource', statusCode: 403);
+      expect((await c.setPublished(id, false)).failure!.message, "You can't unpublish this syllabus.");
+    });
+
+    test('400 shows the readable server message; offline and 500 say nothing was changed', () async {
+      final (c, id) = await ready();
+      repo.writeError = ApiException('Could not save: Syllabus validation failed', statusCode: 400);
+      var r = await c.setPublished(id, true);
+      expect(r.failure!.kind, ActionFailureKind.validation);
+      expect(r.failure!.message, 'Could not save: Syllabus validation failed');
+      repo.writeError = ApiException('No internet connection.');
+      r = await c.setPublished(id, true);
+      expect(r.failure!.kind, ActionFailureKind.offline);
+      expect(r.failure!.message, contains('Nothing was changed'));
+      repo.writeError = ApiException('x', statusCode: 500);
+      r = await c.setPublished(id, true);
+      expect(r.failure!.kind, ActionFailureKind.server);
+      expect(c.byId(id)!.published, isFalse);
+    });
+
+    test('a second publish while one is in flight is refused locally (no second request)', () async {
+      final gate = Completer<void>();
+      repo.writeGate = gate.future;
+      final (c, id) = await ready();
+      final f = c.setPublished(id, true);
+      await Future<void>.delayed(Duration.zero);
+      expect((await c.setPublished(id, true)).ok, isFalse);
+      gate.complete();
+      await f;
+      expect(repo.publishCalls, hasLength(1));
+    });
+
+    test('behind-schedule: set, clear, and the server message on refusal', () async {
+      final (c, id) = await ready();
+      expect((await c.setBehind(id, true)).ok, isTrue);
+      expect(c.byId(id)!.isBehind, isTrue);
+      expect(c.countFor(SyllabusFilter.behind), 2);
+      await c.setBehind(id, false);
+      expect(c.byId(id)!.isBehind, isFalse);
+      repo.writeError = ApiException('You can only modify your own syllabus', statusCode: 403);
+      expect((await c.setBehind(id, true)).failure!.message, contains('You can only modify your own syllabus'));
+    });
+  });
+
+  group('Marking with notes, and lessons', () {
+    Future<(SyllabusController, String)> ready({List<String>? permissions}) async {
+      final c = (await makeList(permissions: permissions)).list;
+      await c.load();
+      return (c, c.items.firstWhere((s) => s.subjectName == 'Mathematics' && s.sectionName == 'A').id);
+    }
+
+    test('a plain topic tick sends no notes', () async {
+      final (c, id) = await ready();
+      await c.markTopic(id, 2, 2, true);
+      expect(repo.marks.last.notes, isNull);
+      expect(repo.marks.last.lessons, isNull);
+    });
+
+    test('a tick with notes / lessons used sends them; an unknown topic is ignored locally', () async {
+      final (c, id) = await ready();
+      expect(await c.markTopic(id, 9, 1, true, notes: 'x'), isA<MarkIgnored>());
+      expect(repo.marks, isEmpty);
+      expect(await c.markTopic(id, 2, 2, true, notes: 'Done on the board', lessonsUsed: 2), isA<MarkOk>());
+      expect(repo.marks.single, (id: id, u: 2, t: 2, s: null, covered: true, by: 'Tess Teacher', notes: 'Done on the board', lessons: 2));
+    });
+
+    test('saveTopicNote re-sends isCovered:true with the note and replaces the document; failures keep the topic covered', () async {
+      final (c, id) = await ready();
+      await c.markTopic(id, 2, 2, true);
+      final r = await c.saveTopicNote(id, 2, 2, notes: 'Revise', lessonsUsed: 3);
+      expect(r.ok, isTrue);
+      expect(repo.marks.last, (id: id, u: 2, t: 2, s: null, covered: true, by: 'Tess Teacher', notes: 'Revise', lessons: 3));
+      repo.onMark = (i, u, t, s, cov) async => throw ApiException('Could not save: notes is invalid', statusCode: 400);
+      final bad = await c.saveTopicNote(id, 2, 2, notes: 'x');
+      expect(bad.failure!.message, 'Could not save: notes is invalid');
+      expect(c.byId(id)!.topicAt(2, 2)!.isCovered, isTrue);
+    });
+
+    test('a sub-topic marking is never sent with notes (MarkSubTopicDto notes are not offered)', () async {
+      final (c, id) = await ready();
+      await c.markSubTopic(id, 1, 1, 3, true);
+      expect(repo.marks.single.notes, isNull);
+    });
+
+    test('add, edit, delete a lesson: each is one request and the returned document replaces ours', () async {
+      final (c, id) = await ready();
+      final before = c.byId(id)!.topicAt(1, 1)!.lessons.length;
+      expect((await c.addLesson(id, 1, 1, const LessonDraft(title: 'Song', type: 'video', url: 'https://e.test/s'))).ok, isTrue);
+      expect(c.byId(id)!.topicAt(1, 1)!.lessons, hasLength(before + 1));
+      final added = c.byId(id)!.topicAt(1, 1)!.lessons.last;
+      expect(added.no, greaterThan(0));
+      expect((await c.updateLesson(id, 1, 1, added.no, const LessonDraft(title: 'Song v2', type: 'reading', url: 'https://e.test/s2'))).ok, isTrue);
+      expect(c.byId(id)!.topicAt(1, 1)!.lessons.last.title, 'Song v2');
+      expect((await c.deleteLesson(id, 1, 1, added.no)).ok, isTrue);
+      expect(c.byId(id)!.topicAt(1, 1)!.lessons, hasLength(before));
+      expect(repo.lessonCalls, ['add', 'update', 'delete']);
+    });
+
+    test('lesson 400 / 403 / 404: the server message is shown and the lessons are unchanged', () async {
+      final (c, id) = await ready();
+      final before = c.byId(id)!.topicAt(1, 1)!.lessons.length;
+      for (final (code, msg) in [(400, 'A lesson needs a link (video, document, or reading).'), (403, 'You can only modify your own syllabus'), (404, 'Lesson 9 not found in topic 1')]) {
+        repo.writeError = ApiException(msg, statusCode: code);
+        final r = await c.addLesson(id, 1, 1, const LessonDraft(title: 'x', type: 'video', url: 'https://e.test'));
+        expect(r.failure!.message, contains(msg), reason: '$code');
+      }
+      expect(c.byId(id)!.topicAt(1, 1)!.lessons, hasLength(before));
+      expect(c.isBusy('lesson:$id'), isFalse);
+    });
+  });
+
+  group('Permission gating: a view-only role never writes', () {
+    const viewOnly = ['teaching:view', 'teaching:syllabus:view'];
+    const writer = ['teaching:view', 'teaching:syllabus:view', 'teaching:syllabus:manage'];
+
+    test('canWrite follows teaching:syllabus:manage for a custom role; the built-in teacher can always write', () async {
+      expect((await makeList(permissions: viewOnly)).list.canWrite, isFalse);
+      expect((await makeList(permissions: writer)).list.canWrite, isTrue);
+      expect((await makeList()).list.canWrite, isTrue);
+    });
+
+    test('a view-only role: marks, publish, behind, notes and lessons are refused locally with NO request', () async {
+      final c = (await makeList(permissions: viewOnly)).list;
+      await c.load();
+      final id = c.items.first.id;
+      final topicId = c.items.firstWhere((s) => s.topicAt(2, 2) != null).id;
+      expect(c.canView, isTrue);
+      expect(await c.markSubTopic(id, 1, 1, 3, true), isA<MarkFailed>());
+      expect(await c.markTopic(topicId, 2, 2, true), isA<MarkFailed>());
+      for (final r in [
+        await c.setPublished(id, true),
+        await c.setBehind(id, true),
+        await c.saveTopicNote(topicId, 2, 2, notes: 'x'),
+        await c.addLesson(id, 1, 1, const LessonDraft(title: 'x', type: 'link', url: 'https://e.test')),
+        await c.updateLesson(id, 1, 1, 1, const LessonDraft(title: 'x', type: 'link', url: 'https://e.test')),
+        await c.deleteLesson(id, 1, 1, 1),
+      ]) {
+        expect(r.ok, isFalse);
+        expect(r.failure!.kind, ActionFailureKind.forbidden);
+      }
+      expect(repo.marks, isEmpty);
+      expect(repo.publishCalls, isEmpty);
+      expect(repo.behindCalls, isEmpty);
+      expect(repo.lessonCalls, isEmpty);
+      expect(c.byId(id)!.published, isFalse);
+    });
+  });
+
+  group('SyllabusDetailController', () {
+    test('shows a syllabus from the list without asking the server again', () async {
+      final h = await makeList();
+      await h.list.load();
+      final id = h.list.items.first.id;
+      final d = SyllabusDetailController(id: id, list: h.list, repository: repo);
+      repo.onOne = (_) async => throw StateError('must not fetch');
+      await d.load();
+      expect(d.state.value.status, SectionStatus.data);
+    });
+
+    test('a cold link to one of mine that the list missed is fetched and added', () async {
       final h = await makeList();
       repo.onList = (q) async => [];
       final target = allSyllabi().firstWhere((s) => s.subjectName == 'Mathematics' && s.sectionName == 'A');
@@ -246,15 +436,16 @@ void main() {
       expect(h.list.byId(target.id), isNotNull);
     });
 
-    test('404 and 403 on the cold fetch', () async {
+    test('404 and 403 on the cold fetch; the server\'s "You can only view your own syllabus" is kept', () async {
       final h = await makeList();
       repo.onList = (q) async => [];
       final d = SyllabusDetailController(id: 'zz', list: h.list, repository: repo);
       await d.load();
       expect(d.state.value.status, SectionStatus.unavailable);
-      repo.onOne = (id) async => throw ApiException('Forbidden', statusCode: 403);
+      repo.onOne = (id) async => throw ApiException('You can only view your own syllabus', statusCode: 403);
       await d.load();
       expect(d.state.value.status, SectionStatus.forbidden);
+      expect(d.state.value.forbiddenDetail, 'You can only view your own syllabus');
     });
 
     test('lessons: only http(s) links are opened', () async {

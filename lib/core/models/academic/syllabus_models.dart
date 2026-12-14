@@ -4,7 +4,8 @@ import '../json_helpers.dart';
 ///  * Syllabus / Unit / Topic / SubTopic / Lesson : syllabus/schemas/syllabus.schema.ts:19-183
 ///  * list / one / mark / planner                 : syllabus/syllabus.controller.ts:34-37,106-114,139-149; syllabus.service.ts
 /// Never parsed: tenantId, institutionId, campusId, createdBy*, approvedBy/At, assessmentBreakdown, publisherName, edition,
-/// publishedToStudents/At/By (coordinator workflow), learning objectives / slo references (design side).
+/// learning objectives / slo references (design side). `publishedToStudents` / `publishedAt` / `publishedBy` ARE parsed: a teacher
+/// publishes their own syllabus to parents (`PATCH :id/publish`).
 
 /// Covered / total at the granularity the SERVER uses (`computeRollup`, syllabus.service.ts:55-79): a topic WITH sub-topics counts
 /// its sub-topics, a topic without counts itself.
@@ -29,8 +30,9 @@ class SyllabusSubTopic {
   final bool isCovered;
   final DateTime? coveredDate;
   final String coveredBy;
+  final String notes;
 
-  const SyllabusSubTopic({required this.no, this.name = '', this.plannedWeek, this.isCovered = false, this.coveredDate, this.coveredBy = ''});
+  const SyllabusSubTopic({required this.no, this.name = '', this.plannedWeek, this.isCovered = false, this.coveredDate, this.coveredBy = '', this.notes = ''});
 
   factory SyllabusSubTopic.fromJson(Map<String, dynamic> j) => SyllabusSubTopic(
         no: readInt(j['subTopicNo']) ?? 0,
@@ -39,12 +41,13 @@ class SyllabusSubTopic {
         isCovered: readBool(j['isCovered']),
         coveredDate: readDate(j['coveredDate']),
         coveredBy: readText(j['coveredBy']),
+        notes: readText(j['notes']),
       );
 
-  SyllabusSubTopic withCovered(bool v) => SyllabusSubTopic(no: no, name: name, plannedWeek: plannedWeek, isCovered: v, coveredDate: v ? coveredDate : null, coveredBy: coveredBy);
+  SyllabusSubTopic withCovered(bool v) => SyllabusSubTopic(no: no, name: name, plannedWeek: plannedWeek, isCovered: v, coveredDate: v ? coveredDate : null, coveredBy: v ? coveredBy : '', notes: notes);
 }
 
-/// One piece of LMS content on a topic (syllabus.schema.ts:43-64). READ-ONLY in the app.
+/// One piece of LMS content on a topic (syllabus.schema.ts:43-64). Teachers add / edit / delete these (URL-based; see [SyllabusRepository]).
 class SyllabusLesson {
   final int no;
   final String title;
@@ -56,8 +59,10 @@ class SyllabusLesson {
   final String fileUrl;
   final String fileName;
   final DateTime? dueDate;
+  final DateTime? releaseDate;
+  final int? order;
 
-  const SyllabusLesson({required this.no, this.title = '', this.description = '', this.type = '', this.url = '', this.fileUrl = '', this.fileName = '', this.dueDate});
+  const SyllabusLesson({required this.no, this.title = '', this.description = '', this.type = '', this.url = '', this.fileUrl = '', this.fileName = '', this.dueDate, this.releaseDate, this.order});
 
   factory SyllabusLesson.fromJson(Map<String, dynamic> j) => SyllabusLesson(
         no: readInt(j['lessonNo']) ?? 0,
@@ -68,10 +73,59 @@ class SyllabusLesson {
         fileUrl: readText(j['fileUrl']),
         fileName: readText(j['fileName']),
         dueDate: readDate(j['dueDate']),
+        releaseDate: readDate(j['releaseDate']),
+        order: readInt(j['order']),
       );
 
   /// The link to open: `url` (video / reading / link) or `fileUrl` (uploaded document).
   String get link => url.isNotEmpty ? url : fileUrl;
+}
+
+/// What the teacher types into the add / edit lesson sheet. URL-based only: the backend's `POST /upload/single/:folder` stores a PRIVATE S3
+/// object and returns a raw bucket URL that parents cannot open (the parent portal does not sign lesson `fileUrl`s), so document lessons
+/// carry a link, not an upload.
+class LessonDraft {
+  final String title;
+
+  /// video | document | reading | link
+  final String type;
+  final String url;
+  final String description;
+  final DateTime? dueDate;
+  final DateTime? releaseDate;
+  const LessonDraft({required this.title, required this.type, this.url = '', this.description = '', this.dueDate, this.releaseDate});
+
+  static const types = ['video', 'document', 'reading', 'link'];
+
+  static String typeLabel(String t) => switch (t) {
+        'video' => 'Video',
+        'document' => 'Document',
+        'reading' => 'Reading',
+        _ => 'Link',
+      };
+
+  static String _day(DateTime d) => '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  Map<String, dynamic> toCreateJson() => {
+        'title': title.trim(),
+        'type': type,
+        if (url.trim().isNotEmpty) 'url': url.trim(),
+        if (description.trim().isNotEmpty) 'description': description.trim(),
+        if (dueDate != null) 'dueDate': _day(dueDate!),
+        if (releaseDate != null) 'releaseDate': _day(releaseDate!),
+      };
+
+  /// An edit sends every field the sheet shows. An emptied description is sent as '' (the server keeps a field only when it is null / undefined)
+  /// and a cleared date as JSON null (`@IsOptional() @IsDateString()` rejects '' but skips null; the service clears on `!== undefined`).
+  /// `url` is never blanked (a lesson needs a link).
+  Map<String, dynamic> toUpdateJson() => {
+        'title': title.trim(),
+        'type': type,
+        if (url.trim().isNotEmpty) 'url': url.trim(),
+        'description': description.trim(),
+        'dueDate': dueDate == null ? null : _day(dueDate!),
+        'releaseDate': releaseDate == null ? null : _day(releaseDate!),
+      };
 }
 
 class SyllabusTopic {
@@ -84,6 +138,8 @@ class SyllabusTopic {
   final bool isCovered;
   final DateTime? coveredDate;
   final String coveredBy;
+  final String notes;
+  final int? actualLessonsUsed;
 
   const SyllabusTopic({
     required this.no,
@@ -95,6 +151,8 @@ class SyllabusTopic {
     this.isCovered = false,
     this.coveredDate,
     this.coveredBy = '',
+    this.notes = '',
+    this.actualLessonsUsed,
   });
 
   factory SyllabusTopic.fromJson(Map<String, dynamic> j) => SyllabusTopic(
@@ -107,6 +165,8 @@ class SyllabusTopic {
         isCovered: readBool(j['isCovered']),
         coveredDate: readDate(j['coveredDate']),
         coveredBy: readText(j['coveredBy']),
+        notes: readText(j['notes']),
+        actualLessonsUsed: readInt(j['actualLessonsUsed']),
       );
 
   bool get hasSubTopics => subTopics.isNotEmpty;
@@ -118,19 +178,23 @@ class SyllabusTopic {
   /// A topic with sub-topics is covered when ALL of them are (service :281-286); a plain topic by its own flag.
   bool get covered => hasSubTopics ? subTopics.every((s) => s.isCovered) : isCovered;
 
-  SyllabusTopic _copy({bool? isCovered, List<SyllabusSubTopic>? subs}) => SyllabusTopic(
+  SyllabusTopic _copy({bool? isCovered, List<SyllabusSubTopic>? subs, List<SyllabusLesson>? lessons, bool clearCovered = false}) => SyllabusTopic(
         no: no,
         name: name,
         description: description,
         estimatedLessons: estimatedLessons,
         subTopics: subs ?? subTopics,
-        lessons: lessons,
+        lessons: lessons ?? this.lessons,
         isCovered: isCovered ?? this.isCovered,
-        coveredDate: coveredDate,
-        coveredBy: coveredBy,
+        coveredDate: clearCovered ? null : coveredDate,
+        coveredBy: clearCovered ? '' : coveredBy,
+        notes: notes,
+        actualLessonsUsed: actualLessonsUsed,
       );
 
-  SyllabusTopic withCovered(bool v) => _copy(isCovered: v);
+  SyllabusTopic withCovered(bool v) => _copy(isCovered: v, clearCovered: !v);
+
+  SyllabusTopic withLessons(List<SyllabusLesson> l) => _copy(lessons: l);
 
   SyllabusTopic withSubTopicCovered(int subNo, bool v) {
     final subs = [for (final s in subTopics) s.no == subNo ? s.withCovered(v) : s];
@@ -176,6 +240,11 @@ class Syllabus {
   final int serverCovered;
   final DateTime? lastTrackedAt;
 
+  /// `publishedToStudents`: parents (and students) of the class can see this syllabus and its coverage (syllabus.schema.ts:188-190).
+  final bool published;
+  final DateTime? publishedAt;
+  final String publishedBy;
+
   const Syllabus({
     required this.id,
     this.subjectName = '',
@@ -192,6 +261,9 @@ class Syllabus {
     this.serverTotal = 0,
     this.serverCovered = 0,
     this.lastTrackedAt,
+    this.published = false,
+    this.publishedAt,
+    this.publishedBy = '',
   });
 
   factory Syllabus.fromJson(Map<String, dynamic> j) => Syllabus(
@@ -210,11 +282,15 @@ class Syllabus {
         serverTotal: readInt(j['totalTopics']) ?? 0,
         serverCovered: readInt(j['coveredTopics']) ?? 0,
         lastTrackedAt: readDate(j['lastTrackedAt']),
+        published: readBool(j['publishedToStudents']),
+        publishedAt: readDate(j['publishedAt']),
+        publishedBy: readText(j['publishedBy']),
       );
 
   String get classLabel => sectionName.isEmpty ? gradeLevel : '$gradeLevel - $sectionName';
   String get title => '$subjectName · $classLabel';
   bool get isBehind => trackStatus == 'behind';
+  bool get isCompleted => trackStatus == 'completed' || progress.isComplete;
 
   /// Overall progress computed from the tree (same rule as the server's rollup); falls back to the server's cached numbers when the
   /// tree is empty but the rollup says otherwise.
@@ -224,7 +300,8 @@ class Syllabus {
     return fromTree;
   }
 
-  Syllabus _withUnits(List<SyllabusUnit> u) => Syllabus(
+  /// A copy with some fields changed (optimistic ticks; the fake server of the tests).
+  Syllabus copyWith({List<SyllabusUnit>? units, bool? published, String? trackStatus}) => Syllabus(
         id: id,
         subjectName: subjectName,
         gradeLevel: gradeLevel,
@@ -232,15 +309,24 @@ class Syllabus {
         term: term,
         academicYearLabel: academicYearLabel,
         status: status,
-        trackStatus: trackStatus,
+        trackStatus: trackStatus ?? this.trackStatus,
         teacherId: teacherId,
         teacherName: teacherName,
         totalWeeks: totalWeeks,
-        units: u,
+        units: units ?? this.units,
         serverTotal: serverTotal,
         serverCovered: serverCovered,
         lastTrackedAt: lastTrackedAt,
+        published: published ?? this.published,
+        publishedAt: published == null ? publishedAt : (published ? (publishedAt ?? DateTime.now()) : null),
+        publishedBy: published == false ? '' : publishedBy,
       );
+
+  Syllabus _withUnits(List<SyllabusUnit> u) => copyWith(units: u);
+
+  Syllabus withTopicLessons(int unitNo, int topicNo, List<SyllabusLesson> lessons) => _withUnits([
+        for (final u in units) u.no == unitNo ? SyllabusUnit(no: u.no, name: u.name, topics: [for (final t in u.topics) t.no == topicNo ? t.withLessons(lessons) : t]) : u,
+      ]);
 
   SyllabusTopic? topicAt(int unitNo, int topicNo) {
     for (final u in units) {

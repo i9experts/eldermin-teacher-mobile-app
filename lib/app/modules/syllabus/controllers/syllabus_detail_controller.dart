@@ -9,8 +9,8 @@ typedef UrlOpener = Future<bool> Function(Uri url);
 Future<bool> _defaultOpener(Uri url) => launchUrl(url, mode: LaunchMode.externalApplication);
 
 /// One syllabus (`/syllabus/:id`): from the list controller's cache; a cold link (no list yet) loads the list first and, when the id is
-/// not in it, `GET /syllabus/:id` (which has NO owner / campus check, syllabus.service.ts:112-116) followed by the same scope test as the
-/// list: a syllabus that is not mine is refused and dropped.
+/// not in it, `GET /syllabus/:id`. The server refuses someone else's syllabus with 403 "You can only view your own syllabus" (shown as the
+/// screen's access message), so a syllabus it does return is mine.
 class SyllabusDetailController extends GetxController {
   final String id;
   final SyllabusController? _list;
@@ -65,10 +65,6 @@ class SyllabusDetailController extends GetxController {
     }
     try {
       final one = await repo.one(id);
-      if (!list.inScope(one)) {
-        state.value = const SectionState.error("This syllabus isn't one of yours.");
-        return;
-      }
       list.upsert(one);
       state.value = SectionState.data(one);
     } catch (e) {
