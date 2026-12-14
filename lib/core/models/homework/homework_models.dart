@@ -1,4 +1,5 @@
 import '../json_helpers.dart';
+import 'package:eldermin_teacher_app/core/utils/grade_label.dart';
 
 /// Homework models, whitelisted from the real payloads (paths relative to eldermin-backend/src/, branch feat/staff-portal):
 ///  * Assignment  : modules/teaching/schemas/assignment.schema.ts:7-33
@@ -115,7 +116,7 @@ class Assignment {
         instructions: instructions,
       );
 
-  String get classLabel => [gradeLevel, sectionName].where((e) => e.isNotEmpty).join(' - ');
+  String get classLabel => [withGradePrefix(gradeLevel), sectionName].where((e) => e.isNotEmpty).join(' - ');
   AssignmentType? get type => AssignmentType.fromWire(typeWire);
   String get typeLabel => type?.label ?? (typeWire.isEmpty ? 'Homework' : typeWire[0].toUpperCase() + typeWire.substring(1));
   bool get isDraft => status == 'draft';

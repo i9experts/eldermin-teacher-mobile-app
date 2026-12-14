@@ -1,4 +1,5 @@
 import '../json_helpers.dart';
+import 'package:eldermin_teacher_app/core/utils/grade_label.dart';
 
 /// Syllabus models, whitelisted from the real payloads (paths relative to eldermin-backend/src/, branch feat/staff-portal):
 ///  * Syllabus / Unit / Topic / SubTopic / Lesson : syllabus/schemas/syllabus.schema.ts:19-183
@@ -287,7 +288,7 @@ class Syllabus {
         publishedBy: readText(j['publishedBy']),
       );
 
-  String get classLabel => sectionName.isEmpty ? gradeLevel : '$gradeLevel - $sectionName';
+  String get classLabel => sectionName.isEmpty ? withGradePrefix(gradeLevel) : '${withGradePrefix(gradeLevel)} - $sectionName';
   String get title => '$subjectName · $classLabel';
   bool get isBehind => trackStatus == 'behind';
   bool get isCompleted => trackStatus == 'completed' || progress.isComplete;
@@ -405,5 +406,5 @@ class PlannerEntry {
         items: asJsonMapList(j['subTopics']).map(PlannerItem.fromJson).toList(),
       );
 
-  String get classLabel => sectionName.isEmpty ? gradeLevel : '$gradeLevel - $sectionName';
+  String get classLabel => sectionName.isEmpty ? withGradePrefix(gradeLevel) : '${withGradePrefix(gradeLevel)} - $sectionName';
 }

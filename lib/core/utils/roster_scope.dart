@@ -1,6 +1,7 @@
 import '../models/classroom/student_models.dart';
 import '../models/teacher_profile.dart';
 import 'class_match.dart';
+import 'package:eldermin_teacher_app/core/utils/grade_label.dart';
 
 /// One class (grade + optional section) this teacher is responsible for.
 ///
@@ -20,7 +21,7 @@ class ClassRef {
   /// Normalised identity: 'Grade 5' + 'A' == '5' + 'a'.
   String get key => '${normalizeGradeName(grade)}|${normalizeSectionName(section)}';
 
-  String get label => section.isEmpty ? grade : '$grade - $section';
+  String get label => section.isEmpty ? withGradePrefix(grade) : '${withGradePrefix(grade)} - $section';
 
   /// Does [s] belong to this class under the backend's tolerant matching? By default a student WITHOUT a section is NOT in a class that
   /// has one (attendance, marks and homework rosters stay exact). With [includeUnsectioned] (Behaviour, Students list, Student 360) a

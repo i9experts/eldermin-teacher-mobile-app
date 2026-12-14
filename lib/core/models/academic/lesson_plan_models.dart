@@ -1,4 +1,5 @@
 import '../json_helpers.dart';
+import 'package:eldermin_teacher_app/core/utils/grade_label.dart';
 
 /// Lesson plan models, whitelisted from the real payloads (paths relative to eldermin-backend/src/, branch feat/staff-portal, HEAD 62db9f8):
 ///  * LessonPlan document : modules/teaching/schemas/lesson-plan.schema.ts:7-42
@@ -122,7 +123,7 @@ class LessonPlanRecord {
     );
   }
 
-  String get classLabel => [gradeLevel, sectionName].where((e) => e.isNotEmpty).join(' - ');
+  String get classLabel => [withGradePrefix(gradeLevel), sectionName].where((e) => e.isNotEmpty).join(' - ');
 
   /// The calendar day the plan is for (the web sends `YYYY-MM-DD` = stored as UTC midnight; see [storedCalendarDay]).
   DateTime? get planDay => storedCalendarDay(planDate);

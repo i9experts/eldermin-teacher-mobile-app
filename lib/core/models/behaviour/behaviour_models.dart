@@ -2,6 +2,7 @@ import '../../utils/class_match.dart';
 import '../../utils/roster_scope.dart';
 import '../classroom/student_models.dart';
 import '../json_helpers.dart';
+import 'package:eldermin_teacher_app/core/utils/grade_label.dart';
 
 /// Behaviour & Tarbiyah models (store B: `BehaviourRecord`, the collection the parent app reads;
 /// owner decision). Paths relative to eldermin-backend/src/behaviour/ (branch feat/staff-portal):
@@ -224,7 +225,7 @@ class BehaviourRecord {
   /// The calendar day of the incident (web and app write `YYYY-MM-DD` = UTC midnight).
   DateTime? get day => storedCalendarDay(date);
 
-  String get classLabel => [grade, section].where((e) => e.isNotEmpty).join(' - ');
+  String get classLabel => [withGradePrefix(grade), section].where((e) => e.isNotEmpty).join(' - ');
 
   /// Did I log it? `reportedById` is only present when the writer sent it (the SERVER never sets it: behaviour.controller.ts:58-65;
   /// this app does). Records from the web only carry the `reportedBy` NAME (the JWT name, or whatever was typed), so the name is
